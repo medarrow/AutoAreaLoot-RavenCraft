@@ -13,6 +13,7 @@ end
 local state = {
     pendingLoot = false,
     manualLootOpen = false,
+    inCombat = false,
 }
 
 local eventFrame
@@ -31,6 +32,11 @@ end
 
 local function LootNearbyCorpses()
     if not AutoAreaLootDB.enabled or not HasClassicAPILoot() then return false end
+
+    if state.inCombat then
+        state.pendingLoot = true
+        return false
+    end
 
     if state.manualLootOpen then
         state.pendingLoot = true
@@ -54,6 +60,8 @@ end
 eventFrame:RegisterEvent("LOOT_OPENED")
 eventFrame:RegisterEvent("LOOT_CLOSED")
 eventFrame:RegisterEvent("PLAYER_LEAVING_WORLD")
+eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 if IsEventAvailable("PLAYER_STOPPED_MOVING") then
     eventFrame:RegisterEvent("PLAYER_STOPPED_MOVING")
 end
@@ -70,6 +78,21 @@ eventFrame:SetScript("OnEvent", function()
     if event == "PLAYER_LEAVING_WORLD" then
         state.pendingLoot = false
         state.manualLootOpen = false
+        state.inCombat = false
+        return
+    end
+
+    if event == "PLAYER_REGEN_DISABLED" then
+        state.inCombat = true
+        return
+    end
+
+    if event == "PLAYER_REGEN_ENABLED" then
+        state.inCombat = false
+        if state.pendingLoot then
+            state.pendingLoot = false
+            LootNearbyCorpses()
+        end
         return
     end
 

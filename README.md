@@ -1,9 +1,11 @@
 # Auto Area Loot
 
-Auto Area Loot automatically loots nearby corpses when it is safe to do so.
+FORK VERSION. Original addon: https://github.com/Foulwerp/AutoAreaLootd
+
+## New
+- Loots only when out of combat
 
 ## Behavior
-
 - Loots nearby corpses when an NPC death event fires
 - Loots nearby corpses when movement stops
 - Avoids interrupting manual loot windows

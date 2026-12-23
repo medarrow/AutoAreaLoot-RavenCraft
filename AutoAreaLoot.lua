@@ -34,6 +34,8 @@ local defaults = {
     lootOnStop = true,
     lootInCombat = false,
     pauseAsMasterLooter = true,
+    masterLootGuard = true,
+    masterLootGuardAll = false,
     lootCombine = false,
     openLootLogOnLogin = false,
     lootLogWidth = 280,
@@ -42,7 +44,7 @@ local defaults = {
     lootLogRelativePoint = "CENTER",
     lootLogX = 0,
     lootLogY = 20,
-    settingsVersion = 7,
+    settingsVersion = 8,
 }
 
 local state = {
@@ -59,6 +61,12 @@ local state = {
     lootRecordByKey = {},
     lootWalkActive = false,
     lootWalkStartedAt = nil,
+    guardScanSource = nil,
+    addonAutoLoot = nil,
+    autoLootHeld = false,
+    masterLooterWarned = false,
+    autoLootToggleTouched = false,
+    interactWantsLootUntil = nil,
     useSpeedMovement = false,
     movementStateKnown = false,
     playerMoving = false,
@@ -1519,6 +1527,15 @@ local function IsPlayerDeadOrGhost()
     return ok and deadOrGhost and true or false
 end
 
+local function IsMasterLootGuardActive()
+    if not state.initialized or not AutoAreaLootDB.masterLootGuard
+        or type(GetLootMethod) ~= "function" then
+        return false
+    end
+    local ok, method = pcall(GetLootMethod)
+    return ok and method == "master"
+end
+
 -- 1.12 reports the master looter as party index 0 when it is the player.
 local function IsPlayerMasterLooter()
     if type(GetLootMethod) ~= "function" then return false end
@@ -1528,6 +1545,208 @@ end
 
 local function IsPausedAsMasterLooter()
     return AutoAreaLootDB.pauseAsMasterLooter and IsPlayerMasterLooter()
+end
+
+-- Warns once each time area looting becomes active while the player is the
+-- master looter: on getting the role, logging in, or changing a setting.
+local function UpdateMasterLooterWarning()
+    local active = AutoAreaLootDB.enabled
+        and not AutoAreaLootDB.pauseAsMasterLooter and IsPlayerMasterLooter()
+    if not active then
+        state.masterLooterWarned = false
+        return
+    end
+    if state.masterLooterWarned then return end
+    state.masterLooterWarned = true
+
+    local detail
+    if not AutoAreaLootDB.masterLootGuard then
+        detail = "The master loot guard is OFF, so nothing is protected."
+    elseif AutoAreaLootDB.masterLootGuardAll then
+        detail = "Only money is auto-looted."
+    else
+        detail = "Items below the loot threshold are auto-looted."
+    end
+    DEFAULT_CHAT_FRAME:AddMessage("|cffff4040AutoAreaLoot is active while you are master looter.|r "
+        .. detail .. " Type /aal to pause it.")
+    if UIErrorsFrame then
+        UIErrorsFrame:AddMessage(
+            "AutoAreaLoot is active while you are master looter", 1, 0.25, 0.25)
+    end
+end
+
+-- An unknown quality (item data not loaded yet) counts as protected.
+local function IsGuardedQuality(quality)
+    if AutoAreaLootDB.masterLootGuardAll then return true end
+    quality = tonumber(quality)
+    local threshold = type(GetLootThreshold) == "function"
+        and tonumber(GetLootThreshold()) or nil
+    return not quality or not threshold or quality >= threshold
+end
+
+-- The client's own auto-loot ----------------------------------------------
+-- Right-click auto-loot is decided in the client before LOOT_OPENED, by
+-- ClassicAPI (autoLootDefault and its modifier) until an addon such as
+-- SuperAPI calls SuperWoW's SetAutoloot, and by that value afterwards. While
+-- the guard is active both are held at "open the window", and
+-- LootUnguardedSlots takes what may be taken.
+--
+-- On an exe with the quickloot patch the SetAutoloot value means the
+-- opposite, and a value of 1 still auto-loots chests opened by a cast. There
+-- the real function is never called: the addon's value is kept here and
+-- applied through C_AutoLoot instead.
+local rawLootAllCorpses = C_Loot and C_Loot.LootAllCorpses
+local rawSetAutoloot = type(SetAutoloot) == "function" and SetAutoloot or nil
+local rawInteractNearest = type(InteractNearest) == "function"
+    and InteractNearest or nil
+local setAutoLootToggle = C_AutoLoot and C_AutoLoot.SetUseAutoLootToggle
+local exeAutoLoots = false
+local emulateSetAutoloot = false
+
+local function IsAutoLootModifierHeld()
+    if type(IsModifiedClick) == "function" then
+        local ok, held = pcall(IsModifiedClick, "AUTOLOOTTOGGLE")
+        if ok then return held and true or false end
+    end
+    return IsShiftKeyDown and IsShiftKeyDown() and true or false
+end
+
+local function IsAutoLootDefaultOn()
+    local ok, value = pcall(GetCVar, "autoLootDefault")
+    return ok and tostring(value) == "1"
+end
+
+-- What the player's own settings ask for right now, ignoring the guard.
+local function PlayerWantsAutoLoot()
+    if state.interactWantsLootUntil then
+        local wants = GetTime() < state.interactWantsLootUntil
+        state.interactWantsLootUntil = nil
+        if wants then return true end
+    end
+    if state.addonAutoLoot ~= nil then
+        return (state.addonAutoLoot ~= 0) ~= exeAutoLoots
+    end
+    return IsAutoLootDefaultOn() ~= IsAutoLootModifierHeld()
+end
+
+local function UpdateAutoLootHold()
+    local hold = IsMasterLootGuardActive()
+    if setAutoLootToggle then
+        if hold then
+            -- The modifier flips the toggle, so the two cancel out.
+            setAutoLootToggle(IsAutoLootModifierHeld())
+            state.autoLootToggleTouched = true
+        elseif emulateSetAutoloot and state.addonAutoLoot ~= nil then
+            local wanted = (state.addonAutoLoot ~= 0) ~= exeAutoLoots
+            setAutoLootToggle(wanted ~= IsAutoLootModifierHeld())
+            state.autoLootToggleTouched = true
+        elseif state.autoLootToggleTouched then
+            -- The toggle can't be unset before a reload; follow the setting.
+            setAutoLootToggle(IsAutoLootDefaultOn())
+        end
+    end
+    if rawSetAutoloot and not emulateSetAutoloot
+        and state.addonAutoLoot ~= nil and hold ~= state.autoLootHeld then
+        if hold then
+            rawSetAutoloot(exeAutoLoots and 1 or 0)
+        else
+            rawSetAutoloot(state.addonAutoLoot)
+        end
+        state.autoLootHeld = hold
+    end
+end
+
+local function InstallAutoLootHooks()
+    if type(GetCVarDefault) == "function" then
+        local ok, value = pcall(GetCVarDefault, "autoLootDefault")
+        exeAutoLoots = ok and tostring(value) == "1"
+    end
+
+    if rawSetAutoloot then
+        -- SuperWoW keeps its value across /reload.
+        local ok, value = pcall(rawSetAutoloot)
+        if ok and (value == 1 or value == true) then state.addonAutoLoot = 1 end
+        emulateSetAutoloot = exeAutoLoots and setAutoLootToggle ~= nil
+            and state.addonAutoLoot == nil
+
+        SetAutoloot = function(value)
+            if value == nil then
+                if state.addonAutoLoot ~= nil then return state.addonAutoLoot end
+                return rawSetAutoloot()
+            end
+            local number = type(value) ~= "boolean" and tonumber(value) or 0
+            state.addonAutoLoot = number ~= 0 and 1 or 0
+            if emulateSetAutoloot or state.autoLootHeld then return end
+            if IsMasterLootGuardActive() then
+                UpdateAutoLootHold()
+                return
+            end
+            return rawSetAutoloot(value)
+        end
+    end
+
+    -- Interact.dll's key binding passes its own auto-loot choice.
+    if rawInteractNearest then
+        InteractNearest = function(autoloot)
+            if IsMasterLootGuardActive() and autoloot and autoloot ~= 0 then
+                state.interactWantsLootUntil = GetTime() + 5
+                return rawInteractNearest(0)
+            end
+            return rawInteractNearest(autoloot)
+        end
+    end
+
+    -- Other addons' corpse walks take everything without asking.
+    if type(rawLootAllCorpses) == "function" then
+        C_Loot.LootAllCorpses = function(max)
+            if IsMasterLootGuardActive() then return false end
+            return rawLootAllCorpses(max)
+        end
+    end
+end
+
+InstallAutoLootHooks()
+
+-- Takes money and unguarded items from the open window. The stock LootSlot
+-- only confirms a bind popup; SuperWoW's second argument makes it loot.
+local function LootUnguardedSlots()
+    if not PlayerWantsAutoLoot() then return end
+    if not SUPERWOW_VERSION then
+        DebugLog("Master loot guard: SuperWoW missing; window left alone")
+        return
+    end
+    for slot = GetNumLootItems(), 1, -1 do
+        if LootSlotIsCoin(slot) then
+            LootSlot(slot, 1)
+        elseif LootSlotIsItem(slot) then
+            local _, _, _, quality = GetLootSlotInfo(slot)
+            if not IsGuardedQuality(quality) then
+                LootSlot(slot, 1)
+            else
+                DebugLog("Master loot guard: left slot " .. slot
+                    .. " quality=" .. tostring(quality))
+            end
+        end
+    end
+end
+
+-- True when the look-only scan read every corpse in reach and none of them
+-- holds a guarded item, so a walk can only take what the guard allows.
+local function IsScannedLootUnguarded()
+    local read = {}
+    for _, corpse in ipairs(C_Loot.GetLastScanResults()) do
+        read[corpse.guid] = true
+        for _, item in ipairs(corpse.items) do
+            local _, _, quality = GetItemInfo(item.itemID)
+            if IsGuardedQuality(quality) then
+                return false, "item " .. tostring(item.itemID) .. " is guarded"
+            end
+        end
+    end
+    for _, unit in ipairs(C_Loot.GetNearbyLootableUnits()) do
+        if not read[unit.guid] then return false, "a corpse was not read" end
+    end
+    return true
 end
 
 local function IsWorldObjectUnderCursor()
@@ -1641,6 +1860,7 @@ end
 
 local CompleteActiveLootWalk
 local ScheduleLootRequest
+local StartLootWalk
 
 local function NormalizePendingLootReason(source)
     local reason = source
@@ -1807,13 +2027,39 @@ local function LootNearbyCorpses(source)
         return false
     end
 
+    if IsMasterLootGuardActive() then
+        if type(C_Loot.ScanNearbyLoot) ~= "function"
+            or type(C_Loot.GetLastScanResults) ~= "function"
+            or type(C_Loot.GetNearbyLootableUnits) ~= "function" then
+            DebugLog("Loot request stopped: ClassicAPI can't check corpses for the master loot guard")
+            return false
+        end
+        state.pendingLootReason = nil
+        state.guardScanSource = source
+        state.lootWalkActive = true
+        state.lootWalkStartedAt = GetTime()
+        DebugLog("Master loot guard: checking corpses before looting")
+        local ok, started = pcall(C_Loot.ScanNearbyLoot)
+        if not ok or not started then
+            state.guardScanSource = nil
+            state.lootWalkActive = false
+            state.lootWalkStartedAt = nil
+            return false
+        end
+        return true
+    end
+
+    return StartLootWalk(source)
+end
+
+StartLootWalk = function(source)
     state.pendingLootReason = nil
     local capture = { events = {} }
     state.activeCapture = capture
     state.lootWalkActive = true
     state.lootWalkStartedAt = type(GetTime) == "function" and GetTime() or nil
     DebugLog("Calling C_Loot.LootAllCorpses")
-    local callOK, callResult = pcall(C_Loot.LootAllCorpses)
+    local callOK, callResult = pcall(rawLootAllCorpses)
     local started = callOK and callResult and true or false
     DebugLog("LootAllCorpses returned: callOK=" .. tostring(callOK)
         .. " result=" .. tostring(callResult)
@@ -1973,6 +2219,7 @@ CompleteActiveLootWalk = function()
     end
     state.lootWalkActive = false
     state.lootWalkStartedAt = nil
+    state.guardScanSource = nil
     state.activeCapture = nil
     DebugLog("Completing local corpse walk; capture=" .. tostring(capture ~= nil))
 
@@ -2011,6 +2258,26 @@ CompleteActiveLootWalk = function()
         end
     end
     return true
+end
+
+-- The guard's look-only scan ended: loot only if everything is allowed.
+local function FinishGuardScan(source)
+    local ok, unguarded, reason = pcall(IsScannedLootUnguarded)
+    if not ok or not unguarded then
+        DebugLog("Master loot guard: corpses left alone; "
+            .. tostring(ok and reason or unguarded))
+        return
+    end
+    if table.getn(C_Loot.GetLastScanResults()) == 0 then return end
+    if not AutoAreaLootDB.enabled or IsPausedAsMasterLooter() then return end
+    if state.manualLootOpen or state.stopGraceTimer
+        or IsPlayerCurrentlyMoving() or GetPlayerLootRestriction()
+        or (IsPlayerInCombat() and not AutoAreaLootDB.lootInCombat) then
+        QueuePendingLootRequest(source)
+        DebugLog("Master loot guard: player got busy; checking again later")
+        return
+    end
+    StartLootWalk(source)
 end
 
 local function ServicePendingLootRequest()
@@ -2088,6 +2355,7 @@ local function SetEnabled(enabled)
         state.lootAfterCombat = false
         state.lootWalkActive = false
         state.lootWalkStartedAt = nil
+        state.guardScanSource = nil
         state.activeCapture = nil
         state.stopGraceTimer = nil
         state.lastStopLootRequestAt = nil
@@ -2114,7 +2382,9 @@ local function RefreshConfigPanel()
     configFrame.deathCheck:SetChecked(AutoAreaLootDB.lootOnDeath)
     configFrame.stopCheck:SetChecked(AutoAreaLootDB.lootOnStop)
     configFrame.combatCheck:SetChecked(AutoAreaLootDB.lootInCombat)
-    configFrame.masterCheck:SetChecked(AutoAreaLootDB.pauseAsMasterLooter)
+    configFrame.pauseCheck:SetChecked(AutoAreaLootDB.pauseAsMasterLooter)
+    configFrame.masterCheck:SetChecked(AutoAreaLootDB.masterLootGuard)
+    configFrame.masterAllCheck:SetChecked(AutoAreaLootDB.masterLootGuardAll)
     configFrame.openLogCheck:SetChecked(AutoAreaLootDB.openLootLogOnLogin)
 end
 
@@ -2123,7 +2393,7 @@ local function CreateConfigPanel()
 
     configFrame = CreateFrame("Frame", "AutoAreaLootConfigFrame", UIParent)
     configFrame:SetWidth(260)
-    configFrame:SetHeight(210)
+    configFrame:SetHeight(258)
     configFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
     configFrame:SetFrameStrata("DIALOG")
     configFrame:SetToplevel(true)
@@ -2175,10 +2445,17 @@ local function CreateConfigPanel()
         configFrame, "Loot on movement stop", -92, "lootOnStop")
     configFrame.combatCheck = CreateCheckButton(
         configFrame, "Allow looting in combat", -116, "lootInCombat")
+    configFrame.pauseCheck = CreateCheckButton(
+        configFrame, "Pause while I'm master looter", -140,
+        "pauseAsMasterLooter")
     configFrame.masterCheck = CreateCheckButton(
-        configFrame, "Pause while master looter", -140, "pauseAsMasterLooter")
+        configFrame, "Master loot: no auto-loot at threshold+", -164,
+        "masterLootGuard")
+    configFrame.masterAllCheck = CreateCheckButton(
+        configFrame, "Master loot: auto-loot money only", -188,
+        "masterLootGuardAll")
     configFrame.openLogCheck = CreateCheckButton(
-        configFrame, "Open loot log on login/reload", -164, "openLootLogOnLogin")
+        configFrame, "Open loot log on login/reload", -212, "openLootLogOnLogin")
 
     local logButton = CreateAALButton(configFrame, 118, 18, "Open Loot Log")
     logButton:SetPoint("BOTTOM", configFrame, "BOTTOM", 0, 7)
@@ -2346,6 +2623,7 @@ eventFrame:SetScript("OnEvent", function()
         state.autoLootWindowOpen = false
         state.lootWalkActive = false
         state.lootWalkStartedAt = nil
+        state.guardScanSource = nil
         state.playerMoving = false
         state.movementStateKnown = false
         state.playerStateSampleElapsed = 0
@@ -2421,7 +2699,8 @@ eventFrame:SetScript("OnEvent", function()
     end
 
     if event == "LOOT_OPENED" then
-        if state.lootWalkActive then
+        local guarded = IsMasterLootGuardActive()
+        if state.lootWalkActive and not guarded then
             state.autoLootWindowOpen = true
             DebugLog("Loot window opened during automatic walk; closing it")
             if type(CloseLoot) == "function" then
@@ -2433,6 +2712,7 @@ eventFrame:SetScript("OnEvent", function()
         else
             state.manualLootOpen = true
             DebugLog("Manual loot window marked open")
+            if guarded then LootUnguardedSlots() end
         end
         return
     end
@@ -2447,6 +2727,7 @@ eventFrame:SetScript("OnEvent", function()
 
     if event == "PLAYER_ENTERING_WORLD" then
         state.moneyBaseline = SafeGetMoney()
+        state.masterLooterWarned = false
         state.playerMoving = false
         state.movementStateKnown = false
         state.playerStateSampleElapsed = 0
@@ -2502,8 +2783,10 @@ eventFrame:SetScript("OnEvent", function()
 
     if event == "LOOT_SCAN_COMPLETED" then
         DebugLog("ClassicAPI reported LOOT_SCAN_COMPLETED")
+        local guardScanSource = state.guardScanSource
         CompleteActiveLootWalk()
-        ServicePendingLootRequest()
+        if guardScanSource then FinishGuardScan(guardScanSource) end
+        if not state.lootWalkActive then ServicePendingLootRequest() end
         return
     end
 
@@ -2544,10 +2827,13 @@ end)
 eventFrame:SetScript("OnUpdate", function()
     if not state.initialized then return end
 
+    UpdateAutoLootHold()
+
     state.playerStateSampleElapsed = state.playerStateSampleElapsed + arg1
     if state.playerStateSampleElapsed >= PLAYER_STATE_SAMPLE_INTERVAL then
         state.playerStateSampleElapsed = 0
         RecoverTimedOutLootWalk()
+        UpdateMasterLooterWarning()
         if state.worldObjectSeenAt or IsWorldObjectUnderCursor() then
             if not IsWorldObjectClickLikely() then
                 DebugLog("Object no longer under the cursor; servicing deferred loot")
@@ -2594,7 +2880,23 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. "; combat looting " .. (AutoAreaLootDB.lootInCombat and "on" or "off")
             .. "; master looter pause " .. (AutoAreaLootDB.pauseAsMasterLooter and "on" or "off")
             .. (IsPausedAsMasterLooter() and " (paused now)" or "")
+            .. "; master loot guard " .. (not AutoAreaLootDB.masterLootGuard and "off"
+                or AutoAreaLootDB.masterLootGuardAll and "all items" or "loot threshold")
+            .. (IsMasterLootGuardActive() and " (active)" or "")
             .. ".")
+    elseif command == "master on" or command == "master off"
+        or command == "master all" or command == "master threshold" then
+        AutoAreaLootDB.masterLootGuard = command ~= "master off"
+        if command == "master all" then
+            AutoAreaLootDB.masterLootGuardAll = true
+        elseif command == "master threshold" then
+            AutoAreaLootDB.masterLootGuardAll = false
+        end
+        RefreshConfigPanel()
+        DEFAULT_CHAT_FRAME:AddMessage("AutoAreaLoot: master loot guard "
+            .. (not AutoAreaLootDB.masterLootGuard and "off."
+                or AutoAreaLootDB.masterLootGuardAll and "on; only money is auto-looted."
+                or "on; items at or above the loot threshold are never auto-looted."))
     elseif command == "log" then
         ShowLootLog()
     elseif command == "debug" or command == "debug on" then

@@ -11,19 +11,38 @@ This is a merged fork of [Foulwerp/AutoAreaLoot](https://github.com/Foulwerp/Aut
 - Loots only out of combat by default, as teogiampietro's fork does. Turn on
   **Allow looting in combat** for the original's behavior. An existing choice
   from the original addon is kept.
-- **Pause while master looter** (on by default): does nothing while you are
-  the master looter, so corpses and chests are yours to open by hand.
+- **Pause while I'm master looter** (on by default): no area looting while you
+  are the master looter. With it off, a warning appears in chat and on screen
+  whenever area looting is active while you have the role.
+- **Master loot guard** (on by default): while the group uses master loot,
+  nothing at or above the group's Loot Threshold is auto-looted, from corpses
+  or chests, whoever the master looter is. See below.
 - Doesn't start looting while a chest or other world object is under your
   cursor, or for one second after.
 
 The addon only ever asks for creature corpses, never chests. But loot requests
 name a slot, not a corpse, so one sent just as you open a chest could reach the
-chest instead. The last two changes are there to avoid that. The object check
-lowers the risk but can't stop a corpse walk that has already started.
+chest instead. These changes are there to avoid that.
+The object check lowers the risk but can't stop a corpse walk that has already
+started.
 
-A chest that empties itself when you right-click it is usually the client's own
-auto-loot. Check `/console autoLootDefault 0`, or the autoloot setting in
-SuperAPI, before master looting.
+### Master loot guard
+
+- Right-clicking a corpse or chest always opens the loot window, even with
+  auto-loot on or the auto-loot key held. If your settings asked for auto-loot,
+  the addon then takes the money and the items below the threshold.
+- Area looting first looks at every corpse in reach without taking anything. If
+  one holds a protected item, or can't be read, all of them are left for you to
+  open by hand.
+- **Master loot: auto-loot money only** protects items of every quality.
+- Other addons' calls to `C_Loot.LootAllCorpses` are refused while it is active.
+- It works even when **Loot enabled** is off.
+- It doesn't change another addon's own master loot features, such as RollFor's
+  auto-loot list, or items you click yourself.
+
+Taking money and items from the window needs SuperWoW. Without it, the window
+just stays open. Controlling the client's auto-loot needs SuperWoW or a
+ClassicAPI version with `C_AutoLoot`.
 
 ## Behavior
 
@@ -89,6 +108,10 @@ Interface/AddOns/AutoAreaLoot
 /aal on
 /aal off
 /aal status
+/aal master on
+/aal master off
+/aal master threshold
+/aal master all
 /aal log
 /aal debug
 /aal debug off

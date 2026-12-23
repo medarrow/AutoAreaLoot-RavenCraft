@@ -2,12 +2,35 @@
 
 AutoAreaLoot automatically loots nearby corpses when it is safe to do so.
 
+This is a merged fork of [Foulwerp/AutoAreaLoot](https://github.com/Foulwerp/AutoAreaLoot)
+(the original) and [teogiampietro/AutoAreaLoot](https://github.com/teogiampietro/AutoAreaLoot)
+(loots only out of combat), with extra safety for raids.
+
+## What this fork changes
+
+- Loots only out of combat by default, as teogiampietro's fork does. Turn on
+  **Allow looting in combat** for the original's behavior. An existing choice
+  from the original addon is kept.
+- **Pause while master looter** (on by default): does nothing while you are
+  the master looter, so corpses and chests are yours to open by hand.
+- Doesn't start looting while a chest or other world object is under your
+  cursor, or for one second after.
+
+The addon only ever asks for creature corpses, never chests. But loot requests
+name a slot, not a corpse, so one sent just as you open a chest could reach the
+chest instead. The last two changes are there to avoid that. The object check
+lowers the risk but can't stop a corpse walk that has already started.
+
+A chest that empties itself when you right-click it is usually the client's own
+auto-loot. Check `/console autoLootDefault 0`, or the autoloot setting in
+SuperAPI, before master looting.
+
 ## Behavior
 
 - Loots nearby corpses when an NPC death event fires
 - Ignores Nampower death events whose units are clearly beyond loot range
 - Individually configurable death and movement-stop triggers
-- Optional in-combat looting, enabled by default
+- Optional in-combat looting, off by default
 - Coalesces blocked triggers into one pending loot pass
 - Runs one final pass after combat when a combat-time trigger occurred
 - Avoids interrupting manual loot windows
@@ -22,7 +45,7 @@ AutoAreaLoot automatically loots nearby corpses when it is safe to do so.
   are not dependent on forward/back movement events
 - Uses a bounded latency-adjusted settling period after successful walks,
   avoiding rescans while loot is still being delivered
-- `/aal` opens a small settings panel with enable, death, movement-stop, and combat toggles
+- `/aal` opens a small settings panel with enable, death, movement-stop, combat and master looter toggles
 - `/aal log` opens a compact, scrollable session loot log
 - `/aal debug` opens a bounded, copyable diagnostic trace without flooding chat
 - Confirms item loot from the player's localized loot messages and filters it against the corpse scan
@@ -51,7 +74,7 @@ Nampower is optional. When its `UNIT_DIED` event is available, the addon uses it
 In the launcher, choose **Add Addon from Git** and use:
 
 ```text
-https://github.com/Foulwerp/AutoAreaLoot.git
+https://github.com/medarrow/AutoAreaLoot-RavenCraft.git
 ```
 
 The addon should be installed as:

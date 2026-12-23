@@ -14,6 +14,8 @@ local LOOT_SCAN_TIMEOUT = 6.0
 -- The engine's loot test includes creature reach. This deliberately generous
 -- center-distance limit rejects only deaths that are clearly too far away.
 local DEATH_TRIGGER_DISTANCE_LIMIT = 8
+-- Keep walks away from a chest click for this long after the cursor leaves it.
+local WORLD_OBJECT_GRACE = 1.0
 local LOOT_EVENT_HISTORY_LIMIT = 500
 local LOOT_CONFIRM_GRACE = 3
 local LOOT_ROW_FONT_SIZE = 10
@@ -30,7 +32,8 @@ local defaults = {
     enabled = true,
     lootOnDeath = true,
     lootOnStop = true,
-    lootInCombat = true,
+    lootInCombat = false,
+    pauseAsMasterLooter = true,
     lootCombine = false,
     openLootLogOnLogin = false,
     lootLogWidth = 280,
@@ -39,7 +42,7 @@ local defaults = {
     lootLogRelativePoint = "CENTER",
     lootLogX = 0,
     lootLogY = 20,
-    settingsVersion = 6,
+    settingsVersion = 7,
 }
 
 local state = {
@@ -62,6 +65,7 @@ local state = {
     playerStateSampleElapsed = 0,
     playerSpellcastActive = false,
     playerControlLost = false,
+    worldObjectSeenAt = nil,
     stopGraceTimer = nil,
     lastStopLootRequestAt = nil,
     lastStopPositionX = nil,
@@ -1448,7 +1452,9 @@ local function InitializeSettings()
         AutoAreaLootDB.lootOnDeath = true
     end
     if settingsVersion < 3 then
-        AutoAreaLootDB.lootInCombat = true
+        -- Covers new installs and the out-of-combat-only fork, whose saved
+        -- settings had no version.
+        AutoAreaLootDB.lootInCombat = defaults.lootInCombat
     end
     if settingsVersion < defaults.settingsVersion then
         AutoAreaLootDB.autoLootOutOfCombat = nil
@@ -1513,12 +1519,49 @@ local function IsPlayerDeadOrGhost()
     return ok and deadOrGhost and true or false
 end
 
+-- 1.12 reports the master looter as party index 0 when it is the player.
+local function IsPlayerMasterLooter()
+    if type(GetLootMethod) ~= "function" then return false end
+    local ok, method, partyIndex = pcall(GetLootMethod)
+    return ok and method == "master" and partyIndex == 0
+end
+
+local function IsPausedAsMasterLooter()
+    return AutoAreaLootDB.pauseAsMasterLooter and IsPlayerMasterLooter()
+end
+
+local function IsWorldObjectUnderCursor()
+    if not GameTooltip or type(GameTooltip.HasGameObject) ~= "function" then
+        return false
+    end
+    if not GameTooltip:IsShown() then return false end
+    local ok, hasObject = pcall(GameTooltip.HasGameObject, GameTooltip)
+    return ok and hasObject and true or false
+end
+
+-- A walk takes items by slot number from whatever the server has open for the
+-- player. If a chest opens between a corpse's reply and those requests, they
+-- can land on the chest, which some server cores do not protect with master
+-- loot. Don't start a walk while a chest click is likely or just happened.
+local function IsWorldObjectClickLikely()
+    local now = type(GetTime) == "function" and GetTime() or 0
+    if IsWorldObjectUnderCursor() then
+        state.worldObjectSeenAt = now
+        return true
+    end
+    if not state.worldObjectSeenAt then return false end
+    if now - state.worldObjectSeenAt < WORLD_OBJECT_GRACE then return true end
+    state.worldObjectSeenAt = nil
+    return false
+end
+
 local function GetPlayerLootRestriction()
     if state.playerControlLost then return "player control is lost" end
     if IsPlayerDeadOrGhost() then return "player is dead or a ghost" end
     if state.playerSpellcastActive then return "player spellcast is active" end
     if IsPlayerChanneling() then return "player is channeling" end
     if IsPlayerCasting() then return "player is casting" end
+    if IsWorldObjectClickLikely() then return "a chest or object is under the cursor" end
     return nil
 end
 
@@ -1661,6 +1704,12 @@ local function LootNearbyCorpses(source)
     end
     if not AutoAreaLootDB.enabled then
         DebugLog("Loot request stopped: addon disabled")
+        return false
+    end
+    if IsPausedAsMasterLooter() then
+        state.pendingLootReason = nil
+        state.lootAfterCombat = false
+        DebugLog("Loot request stopped: paused while master looter")
         return false
     end
     if not HasClassicAPILoot() then
@@ -2065,6 +2114,7 @@ local function RefreshConfigPanel()
     configFrame.deathCheck:SetChecked(AutoAreaLootDB.lootOnDeath)
     configFrame.stopCheck:SetChecked(AutoAreaLootDB.lootOnStop)
     configFrame.combatCheck:SetChecked(AutoAreaLootDB.lootInCombat)
+    configFrame.masterCheck:SetChecked(AutoAreaLootDB.pauseAsMasterLooter)
     configFrame.openLogCheck:SetChecked(AutoAreaLootDB.openLootLogOnLogin)
 end
 
@@ -2073,7 +2123,7 @@ local function CreateConfigPanel()
 
     configFrame = CreateFrame("Frame", "AutoAreaLootConfigFrame", UIParent)
     configFrame:SetWidth(260)
-    configFrame:SetHeight(186)
+    configFrame:SetHeight(210)
     configFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
     configFrame:SetFrameStrata("DIALOG")
     configFrame:SetToplevel(true)
@@ -2125,8 +2175,10 @@ local function CreateConfigPanel()
         configFrame, "Loot on movement stop", -92, "lootOnStop")
     configFrame.combatCheck = CreateCheckButton(
         configFrame, "Allow looting in combat", -116, "lootInCombat")
+    configFrame.masterCheck = CreateCheckButton(
+        configFrame, "Pause while master looter", -140, "pauseAsMasterLooter")
     configFrame.openLogCheck = CreateCheckButton(
-        configFrame, "Open loot log on login/reload", -140, "openLootLogOnLogin")
+        configFrame, "Open loot log on login/reload", -164, "openLootLogOnLogin")
 
     local logButton = CreateAALButton(configFrame, 118, 18, "Open Loot Log")
     logButton:SetPoint("BOTTOM", configFrame, "BOTTOM", 0, 7)
@@ -2496,6 +2548,12 @@ eventFrame:SetScript("OnUpdate", function()
     if state.playerStateSampleElapsed >= PLAYER_STATE_SAMPLE_INTERVAL then
         state.playerStateSampleElapsed = 0
         RecoverTimedOutLootWalk()
+        if state.worldObjectSeenAt or IsWorldObjectUnderCursor() then
+            if not IsWorldObjectClickLikely() then
+                DebugLog("Object no longer under the cursor; servicing deferred loot")
+                ServicePendingLootRequest()
+            end
+        end
     end
 
     if not state.useSpeedMovement then return end
@@ -2534,6 +2592,8 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. "; death trigger " .. (AutoAreaLootDB.lootOnDeath and "on" or "off")
             .. "; stop trigger " .. (AutoAreaLootDB.lootOnStop and "on" or "off")
             .. "; combat looting " .. (AutoAreaLootDB.lootInCombat and "on" or "off")
+            .. "; master looter pause " .. (AutoAreaLootDB.pauseAsMasterLooter and "on" or "off")
+            .. (IsPausedAsMasterLooter() and " (paused now)" or "")
             .. ".")
     elseif command == "log" then
         ShowLootLog()

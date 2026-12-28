@@ -100,16 +100,21 @@ Nampower is optional. When its `UNIT_DIED` event is available, the addon uses it
 
 ## Installation
 
-In the launcher, choose **Add Addon from Git** and use:
+1. Download `AutoAreaLoot.zip` from the
+   [latest release](https://github.com/medarrow/AutoAreaLoot-RavenCraft/releases/latest).
+2. Delete the old `Interface/AddOns/AutoAreaLoot` folder. Your settings are in
+   the `WTF` folder and are kept.
+3. Extract the ZIP into `Interface/AddOns`.
+
+The folder must be named `AutoAreaLoot`, or the addon won't load. The "Source
+code" downloads and the green **Code** button use a different folder name, so
+rename the folder if you use those. `/aal version` shows the version that is
+running.
+
+Or in the launcher, choose **Add Addon from Git** and use:
 
 ```text
 https://github.com/medarrow/AutoAreaLoot-RavenCraft.git
-```
-
-The addon should be installed as:
-
-```text
-Interface/AddOns/AutoAreaLoot
 ```
 
 ## Commands

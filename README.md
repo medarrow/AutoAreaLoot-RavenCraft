@@ -76,6 +76,8 @@ ClassicAPI version with `C_AutoLoot`.
 - Uses a bounded latency-adjusted settling period after successful walks,
   avoiding rescans while loot is still being delivered
 - `/aal` opens a small settings panel with enable, death, movement-stop, combat and master looter toggles, and the version number
+- `/aal why` opens a window that explains what the addon is doing right now, what
+  holds it back and what it did last, and why
 - `/aal log` opens a compact, scrollable session loot log
 - `/aal debug` opens a bounded, copyable diagnostic trace without flooding chat
 - Confirms item loot from the player's localized loot messages and filters it against the corpse scan
@@ -124,6 +126,7 @@ https://github.com/medarrow/AutoAreaLoot-RavenCraft.git
 /aal on
 /aal off
 /aal status
+/aal why
 /aal version
 /aal master on
 /aal master off

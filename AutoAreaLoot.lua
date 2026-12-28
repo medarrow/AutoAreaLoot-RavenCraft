@@ -1,6 +1,6 @@
 -- Same as in the .toc. Kept here so it is the version of the running code: the
 -- client doesn't always read the .toc again on /reload.
-local VERSION = "1.3.5"
+local VERSION = "1.4.0"
 
 local LOOT_REQUEST_DELAY = 0.10
 local DEATH_LOOT_REQUEST_DELAY = 0.25
@@ -22,6 +22,9 @@ local DEATH_TRIGGER_DISTANCE_LIMIT = 8
 local WORLD_OBJECT_GRACE = 1.0
 local LOOT_EVENT_HISTORY_LIMIT = 500
 local LOOT_CONFIRM_GRACE = 3
+local WHY_NOTE_LIMIT = 8
+local WHY_REFRESH_INTERVAL = 0.25
+local WHY_WIDTH = 380
 local LOOT_ROW_FONT_SIZE = 10
 local LOOT_TIMESTAMP_WIDTH = 52
 local LOOT_LOG_MIN_WIDTH = 240
@@ -115,6 +118,57 @@ local function DebugLog(message)
         table.remove(state.debugLines, 1)
     end
     state.debugDirty = true
+end
+
+-- /aal why ----------------------------------------------------------------
+-- Each decision leaves one plain sentence here for the /aal why window. It is
+-- always on, unlike the debug trace, so the reasons are there when asked for.
+local Why = { notes = {} }
+
+-- A repeat of the latest note (same key) only updates its time and count.
+function Why.Note(text, key)
+    key = key or text
+    local now = type(GetTime) == "function" and GetTime() or 0
+    local latest = Why.notes[1]
+    if latest and latest.key == key then
+        latest.text, latest.time = text, now
+        latest.count = latest.count + 1
+        return
+    end
+    table.insert(Why.notes, 1, { text = text, key = key, time = now, count = 1 })
+    if table.getn(Why.notes) > WHY_NOTE_LIMIT then table.remove(Why.notes) end
+end
+
+function Why.Quality(quality)
+    quality = tonumber(quality)
+    if not quality then return "unknown quality" end
+    local name = getglobal("ITEM_QUALITY" .. quality .. "_DESC")
+        or "quality " .. quality
+    local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+    return color and color.hex and color.hex .. name .. "|r" or name
+end
+
+function Why.ItemName(itemID, link)
+    if not link then
+        local name, _, quality = GetItemInfo(itemID)
+        if not name then return "item " .. tostring(itemID) end
+        local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+        return color and color.hex and color.hex .. "[" .. name .. "]|r"
+            or "[" .. name .. "]"
+    end
+    return (string.gsub(link, "|H.-|h(.-)|h", "%1"))
+end
+
+function Why.List(names)
+    local total = table.getn(names)
+    if total <= 3 then return table.concat(names, ", ") end
+    return names[1] .. ", " .. names[2] .. ", " .. names[3]
+        .. " and " .. (total - 3) .. " more"
+end
+
+function Why.Count(count, word)
+    if word == "body" and count ~= 1 then return count .. " bodies" end
+    return count .. " " .. word .. (count == 1 and "" or "s")
 end
 
 local validAnchorPoints = {
@@ -1724,7 +1778,11 @@ local function InstallAutoLootHooks()
     -- Other addons' corpse walks take everything without asking.
     if type(rawLootAllCorpses) == "function" then
         C_Loot.LootAllCorpses = function(max)
-            if IsMasterLootGuardActive() then return false end
+            if IsMasterLootGuardActive() then
+                Why.Note("Stopped another addon from looting all bodies: master loot "
+                    .. "protection is on.")
+                return false
+            end
             return rawLootAllCorpses(max)
         end
     end
@@ -1737,19 +1795,25 @@ InstallAutoLootHooks()
 local function LootUnguardedSlots()
     if not SUPERWOW_VERSION then
         DebugLog("Master loot guard: SuperWoW missing; window left alone")
+        Why.Note("You opened a loot window. I left it alone: taking from it needs SuperWoW.")
         return
     end
-    local empty = true
+    local empty, money, items, left = true, false, 0, {}
     for slot = GetNumLootItems(), 1, -1 do
         if LootSlotIsCoin(slot) then
             empty = false
+            money = true
             LootSlot(slot, 1)
         elseif LootSlotIsItem(slot) then
             empty = false
-            local _, _, _, quality = GetLootSlotInfo(slot)
+            local _, name, _, quality = GetLootSlotInfo(slot)
             if not IsGuardedQuality(quality) then
+                items = items + 1
                 LootSlot(slot, 1)
             else
+                local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+                table.insert(left, (color and color.hex or "") .. "["
+                    .. tostring(name) .. "]" .. (color and color.hex and "|r" or ""))
                 DebugLog("Master loot guard: left slot " .. slot
                     .. " quality=" .. tostring(quality))
             end
@@ -1757,7 +1821,17 @@ local function LootUnguardedSlots()
     end
     -- The client closes a window once its last slot is taken, but not one that
     -- was empty from the start; its own auto-loot would have closed that too.
-    if empty and type(CloseLoot) == "function" then CloseLoot() end
+    if empty then
+        Why.Note("You opened a loot window with nothing in it, so I closed it.")
+        if type(CloseLoot) == "function" then CloseLoot() end
+        return
+    end
+    local taken = money and items > 0 and "the money and " .. Why.Count(items, "item")
+        or money and "the money" or items > 0 and Why.Count(items, "item") or "nothing"
+    Why.Note("You opened a loot window. I took " .. taken .. "."
+        .. (left[1] and " Left " .. Why.List(left) .. ": "
+            .. (AutoAreaLootDB.masterLootGuardAll and "\"money only\" is on."
+                or "protected by the loot threshold.") or ""))
 end
 
 -- Taking the last slot or calling CloseLoot closes the window right away.
@@ -1802,11 +1876,15 @@ local function IsScannedLootUnguarded()
         for _, corpse in ipairs(corpses) do
             read[corpse.guid] = true
             if table.getn(corpse.items) > 0 then
-                return false, "a corpse holds an item"
+                local item = corpse.items[1]
+                return false, "\"money only\" is on and a body holds "
+                    .. Why.ItemName(item.itemID, item.link)
             end
         end
         for _, unit in ipairs(C_Loot.GetNearbyLootableUnits()) do
-            if not read[unit.guid] then return false, "a corpse was not read" end
+            if not read[unit.guid] then
+                return false, "\"money only\" is on and a body couldn't be checked"
+            end
         end
         return true
     end
@@ -1814,7 +1892,7 @@ local function IsScannedLootUnguarded()
     UpdateHighestThreshold()
     local threshold = tonumber(GetLootThreshold())
     local lowered = not threshold or (state.highestThreshold or threshold) > threshold
-    local found = false
+    local found, protected = false, {}
     for _, corpse in ipairs(corpses) do
         if (tonumber(corpse.coin) or 0) > 0 then found = true end
         for _, item in ipairs(corpse.items) do
@@ -1822,14 +1900,19 @@ local function IsScannedLootUnguarded()
             quality = tonumber(quality)
             if lowered and (not quality or not threshold
                 or quality >= threshold and quality < state.highestThreshold) then
-                return false, "the threshold was lowered and item "
-                    .. tostring(item.itemID) .. " may not be protected"
+                return false, "the loot threshold was lowered, so the server may not "
+                    .. "protect " .. Why.ItemName(item.itemID, item.link)
             end
             -- Unknown quality: worth asking for, the server knows it.
-            if not quality or quality < threshold then found = true end
+            if not quality or quality < threshold then
+                found = true
+            else
+                table.insert(protected, Why.ItemName(item.itemID, item.link))
+            end
         end
     end
-    return found, "only protected items are left"
+    return found, protected[1] and "only protected items are left: "
+        .. Why.List(protected) or nil
 end
 
 local function IsWorldObjectUnderCursor()
@@ -1941,6 +2024,260 @@ local function IsLootScanInProgress()
     return ok and inProgress and true or false
 end
 
+-- What the addon is doing at this moment: a color, a headline and the facts
+-- behind it.
+local WHY_GOOD, WHY_WAIT, WHY_STOP = "|cff5fd35f", "|cffffd24a", "|cffff6060"
+local WHY_RESTRICTIONS = {
+    ["player control is lost"] = "you've lost control of your character",
+    ["player is dead or a ghost"] = "you're dead",
+    ["player spellcast is active"] = "you're casting",
+    ["player is channeling"] = "you're channeling",
+    ["player is casting"] = "you're casting",
+    ["a chest or object is under the cursor"] =
+        "your mouse is (or just was) on a chest or object",
+}
+
+function Why.NoteRestriction(restriction)
+    Why.Note("Waited with looting: " .. (WHY_RESTRICTIONS[restriction] or restriction)
+        .. ".")
+end
+
+function Why.Headline()
+    if not C_Loot or type(C_Loot.LootAllCorpses) ~= "function" then
+        return WHY_STOP, "Can't loot: ClassicAPI isn't loaded"
+    end
+    if not AutoAreaLootDB.enabled then
+        return WHY_STOP, "Off: \"Loot enabled\" is off"
+    end
+    if IsPausedAsMasterLooter() then
+        return WHY_STOP, "Paused: you're the master looter"
+    end
+    if IsPlayerInCombat() and not AutoAreaLootDB.lootInCombat then
+        return WHY_WAIT, "Waiting: you're in combat"
+    end
+    if state.manualLootOpen then
+        return WHY_WAIT, "Waiting: a loot window is open"
+    end
+    if IsPlayerCurrentlyMoving() then
+        return WHY_WAIT, "Waiting: you're moving"
+    end
+    local restriction = GetPlayerLootRestriction()
+    if restriction then
+        return WHY_WAIT, "Waiting: " .. (WHY_RESTRICTIONS[restriction] or restriction)
+    end
+    if state.guardScanSource then
+        return WHY_GOOD, "Checking nearby bodies before looting"
+    end
+    if state.lootWalkActive then return WHY_GOOD, "Looting nearby bodies" end
+    if not AutoAreaLootDB.lootOnDeath and not AutoAreaLootDB.lootOnStop then
+        return WHY_STOP, "Idle: both loot triggers are off"
+    end
+    return WHY_GOOD, "Ready"
+end
+
+function Why.Facts()
+    local facts = {}
+    local function add(text) table.insert(facts, text) end
+    local db = AutoAreaLootDB
+    local method = GetCurrentLootMethod()
+    local isMaster = method == "master"
+    local threshold = tonumber(GetLootThreshold and GetLootThreshold())
+    local thresholdName = Why.Quality(threshold)
+
+    if db.enabled and IsPausedAsMasterLooter() then
+        add("\"Pause while I'm master looter\" is on. Untick it in /aal to loot "
+            .. "anyway.")
+    end
+    if state.pendingLootReason or state.lootAfterCombat then
+        add("I'll check for loot once that's over.")
+    end
+
+    local triggers = db.lootOnDeath and db.lootOnStop
+            and "when something dies nearby and when you stop moving"
+        or db.lootOnDeath and "when something dies nearby"
+        or db.lootOnStop and "when you stop moving"
+    add("I loot bodies " .. (triggers or "never: both triggers are off")
+        .. (triggers and (db.lootInCombat and ", also in combat." or ", but not in combat.")
+            or "."))
+
+    if method == "solo" then
+        add("You're not in a group, so all loot is allowed.")
+    elseif not isMaster then
+        local names = { freeforall = "free for all", roundrobin = "round robin",
+            group = "group loot", needbeforegreed = "need before greed" }
+        add("Loot method: " .. (names[method] or tostring(method))
+            .. ". Master loot protection doesn't apply.")
+    else
+        add("Loot method: master loot, threshold " .. thresholdName .. ". "
+            .. (IsPlayerMasterLooter() and "You're the master looter."
+                or "Someone else is the master looter."))
+        if db.masterLootGuardAll then
+            add("\"Money only\" is on: I leave every item. Bodies near one with an "
+                .. "item on it are skipped too.")
+        elseif db.masterLootGuard then
+            add("Protection is on: I leave " .. thresholdName
+                .. " and better items, on bodies and in chests.")
+        else
+            add("Protection is off. The server still keeps " .. thresholdName
+                .. " and better items on bodies, but maybe not in chests.")
+        end
+        if IsMasterLootGuardActive() and not db.masterLootGuardAll and threshold
+            and (state.highestThreshold or threshold) > threshold then
+            add("The threshold was lowered from " .. Why.Quality(state.highestThreshold)
+                .. ", so older bodies with an item in between are skipped.")
+        end
+        if IsPlayerMasterLooter() and type(RollFor) == "table" then
+            add("RollFor has its own auto-loot for the master looter. What it takes "
+                .. "from a window you open isn't my doing.")
+        end
+    end
+
+    -- PlayerWantsAutoLoot uses up the interact key's choice; keep it.
+    local interactUntil = state.interactWantsLootUntil
+    state.interactWantsLootUntil = nil
+    local wantsAutoLoot = PlayerWantsAutoLoot()
+    state.interactWantsLootUntil = interactUntil
+    if not IsMasterLootGuardActive() then
+        add("Windows you open: up to the game. Its auto-loot is "
+            .. (wantsAutoLoot and "on." or "off."))
+    elseif not wantsAutoLoot then
+        add("Windows you open: I leave them to you, because the game's auto-loot is off.")
+    elseif not SUPERWOW_VERSION then
+        add("Windows you open: I can't take anything from them without SuperWoW.")
+    else
+        add("Windows you open: I take what's allowed and leave the rest.")
+    end
+    return facts
+end
+
+function Why.Age(time)
+    local seconds = math.max(0, math.floor((GetTime() or 0) - time))
+    if seconds < 2 then return "just now" end
+    if seconds < 60 then return seconds .. "s ago" end
+    if seconds < 3600 then return math.floor(seconds / 60) .. "m ago" end
+    return math.floor(seconds / 3600) .. "h ago"
+end
+
+function Why.Refresh()
+    local frame = Why.frame
+    local color, headline = Why.Headline()
+    frame.headline:SetText(color .. headline .. "|r")
+    frame.facts:SetText("- " .. table.concat(Why.Facts(), "\n- "))
+
+    local lines = {}
+    for _, note in ipairs(Why.notes) do
+        table.insert(lines, "|cff8c9eb3" .. Why.Age(note.time)
+            .. (note.count > 1 and " (x" .. note.count .. ")" or "") .. ":|r "
+            .. note.text)
+    end
+    if not lines[1] then lines[1] = "|cff8c9eb3Nothing yet since you logged in.|r" end
+    frame.notes:SetText(table.concat(lines, "\n"))
+    frame:SetHeight(34 + 12 + frame.headline:GetHeight() + 8 + frame.facts:GetHeight()
+        + 14 + frame.notesTitle:GetHeight() + 5 + frame.notes:GetHeight() + 12)
+end
+
+function Why.CreateWindow()
+    local frame = CreateFrame("Frame", "AutoAreaLootWhyFrame", UIParent)
+    Why.frame = frame
+    frame:SetWidth(WHY_WIDTH)
+    frame:SetHeight(200)
+    frame:SetPoint("TOP", UIParent, "CENTER", 0, 200)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetToplevel(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:SetClampedToScreen(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", function() this:StartMoving() end)
+    frame:SetScript("OnDragStop", function() this:StopMovingOrSizing() end)
+    ApplyThemeBackdrop(frame, 0.94, true)
+
+    local accent = frame:CreateTexture(nil, "BORDER")
+    accent:SetTexture("Interface\\Buttons\\WHITE8X8")
+    accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+    accent:SetHeight(2)
+    local accentR, accentG, accentB = GetThemeAccentColor()
+    accent:SetVertexColor(accentR, accentG, accentB, 0.85)
+
+    local function text(size, above, gap)
+        local fontString = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        ApplyLootFont(fontString, size)
+        fontString:SetTextColor(0.902, 0.929, 0.953, 1)
+        fontString:SetWidth(WHY_WIDTH - 28)
+        fontString:SetJustifyH("LEFT")
+        if above then
+            fontString:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -gap)
+        else
+            fontString:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -gap)
+        end
+        return fontString
+    end
+
+    local title = text(12, nil, 11)
+    title:SetText("AutoAreaLoot v" .. VERSION .. " - why?")
+    frame.headline = text(15, nil, 46)
+    frame.facts = text(11, frame.headline, 8)
+    frame.facts:SetSpacing(3)
+    frame.notesTitle = text(12, frame.facts, 14)
+    local r, g, b = GetThemeAccentColor()
+    frame.notesTitle:SetTextColor(r, g, b, 1)
+    frame.notesTitle:SetText("What I did, newest first")
+    frame.notes = text(11, frame.notesTitle, 5)
+    frame.notes:SetSpacing(3)
+
+    local close = CreateAALButton(frame, 18, 18, "X")
+    close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+    ApplyLootFont(close.label, 9)
+    StyleCloseButton(close)
+    close:SetScript("OnClick", function() this:GetParent():Hide() end)
+
+    frame:SetScript("OnShow", Why.Refresh)
+    frame:SetScript("OnUpdate", function()
+        this.elapsed = (this.elapsed or 0) + arg1
+        if this.elapsed < WHY_REFRESH_INTERVAL then return end
+        this.elapsed = 0
+        Why.Refresh()
+    end)
+    frame:Hide()
+end
+
+function Why.Toggle()
+    if not Why.frame then Why.CreateWindow() end
+    if Why.frame:IsShown() then Why.frame:Hide() else Why.frame:Show() end
+end
+
+-- Notes a finished walk from what the bodies held. The requests were sent;
+-- the server may still refuse one, for example with full bags.
+function Why.NoteWalk(corpses)
+    -- What happens to items at or above the threshold.
+    local fates = { master = "Left for the master looter",
+        group = "Goes to a roll", needbeforegreed = "Goes to a roll" }
+    local fate = fates[GetCurrentLootMethod() or ""]
+    local threshold = fate and tonumber(GetLootThreshold and GetLootThreshold())
+    local bodies, money, items, left = table.getn(corpses), false, 0, {}
+    for _, corpse in ipairs(corpses) do
+        if (tonumber(corpse.coin) or 0) > 0 then money = true end
+        for _, item in ipairs(corpse.items or {}) do
+            local _, _, quality = GetItemInfo(item.itemID)
+            if threshold and quality and quality >= threshold then
+                table.insert(left, Why.ItemName(item.itemID, item.link))
+            else
+                items = items + 1
+            end
+        end
+    end
+    local taken = money and items > 0 and "money and " .. Why.Count(items, "item")
+        or money and "money" or items > 0 and Why.Count(items, "item")
+    if not taken and not left[1] then
+        Why.Note("Found nothing to loot in reach.", "nothing")
+        return
+    end
+    Why.Note((taken and "Looted " .. taken .. " from " or "Took nothing from ")
+        .. Why.Count(bodies, "body") .. "."
+        .. (left[1] and " " .. fate .. ": " .. Why.List(left) .. "." or ""))
+end
+
 local CompleteActiveLootWalk
 local ScheduleLootRequest
 local StartLootWalk
@@ -2013,6 +2350,7 @@ local function LootNearbyCorpses(source)
         state.pendingLootReason = nil
         state.lootAfterCombat = false
         DebugLog("Loot request stopped: paused while master looter")
+        Why.Note("Didn't loot: paused, because you're the master looter.")
         return false
     end
     if not HasClassicAPILoot() then
@@ -2037,6 +2375,7 @@ local function LootNearbyCorpses(source)
     if restriction then
         QueuePendingLootRequest(source)
         DebugLog("Loot request deferred: " .. restriction .. "; source=" .. source)
+        Why.NoteRestriction(restriction)
         return false
     end
 
@@ -2048,12 +2387,14 @@ local function LootNearbyCorpses(source)
     if IsPlayerInCombat() and not AutoAreaLootDB.lootInCombat then
         QueuePendingLootRequest(source)
         DebugLog("Loot request deferred: combat looting disabled")
+        Why.Note("Waited with looting: you're in combat.")
         return false
     end
 
     if state.manualLootOpen then
         QueuePendingLootRequest(source)
         DebugLog("Loot request deferred: manual loot window is open")
+        Why.Note("Waited with looting: a loot window is open.")
         return false
     end
 
@@ -2115,6 +2456,8 @@ local function LootNearbyCorpses(source)
             or type(C_Loot.GetLastScanResults) ~= "function"
             or type(C_Loot.GetNearbyLootableUnits) ~= "function" then
             DebugLog("Loot request stopped: ClassicAPI can't check corpses for the master loot guard")
+            Why.Note("Didn't loot: this ClassicAPI version can't check bodies first, "
+                .. "which master loot protection needs.")
             return false
         end
         state.pendingLootReason = nil
@@ -2127,6 +2470,7 @@ local function LootNearbyCorpses(source)
             state.guardScanSource = nil
             state.lootWalkActive = false
             state.lootWalkStartedAt = nil
+            Why.Note("Couldn't check for loot: ClassicAPI refused (are you mounted?).")
             return false
         end
         return true
@@ -2156,6 +2500,8 @@ StartLootWalk = function(source)
         if IsLootScanInProgress() then
             QueuePendingLootRequest(source)
             DebugLog("Failed call left API scan active; queued one follow-up")
+        else
+            Why.Note("Couldn't loot: ClassicAPI refused (are you mounted?).")
         end
     end
     return started
@@ -2180,6 +2526,7 @@ ScheduleLootRequest = function(delay, source)
     if restriction then
         QueuePendingLootRequest(source)
         DebugLog("Schedule deferred while " .. restriction .. "; source=" .. source)
+        Why.NoteRestriction(restriction)
         return
     end
     local settleDelay = GetLootSettleDelay()
@@ -2334,6 +2681,7 @@ CompleteActiveLootWalk = function()
                 DebugLog("Discarded redundant stop/combat follow-up after successful scan")
             end
         end
+        pcall(Why.NoteWalk, results)
         -- Any logging failure ends here and cannot affect looting.
         local captureOK, captureError = pcall(CompleteLootCapture, capture, results)
         if not captureOK then
@@ -2348,10 +2696,18 @@ local function FinishGuardScan(source)
     local ok, unguarded, reason = pcall(IsScannedLootUnguarded)
     if not ok or not unguarded then
         DebugLog("Master loot guard: corpses left alone; "
-            .. tostring(ok and reason or unguarded))
+            .. tostring(ok and (reason or "nothing to take") or unguarded))
+        if ok and reason then
+            Why.Note("Left all bodies in reach alone: " .. reason .. ".")
+        else
+            Why.Note("Found nothing to loot in reach.", "nothing")
+        end
         return
     end
-    if table.getn(C_Loot.GetLastScanResults()) == 0 then return end
+    if table.getn(C_Loot.GetLastScanResults()) == 0 then
+        Why.Note("Found nothing to loot in reach.", "nothing")
+        return
+    end
     if not AutoAreaLootDB.enabled or IsPausedAsMasterLooter() then return end
     if state.manualLootOpen or state.stopGraceTimer
         or IsPlayerCurrentlyMoving() or GetPlayerLootRestriction()
@@ -2766,6 +3122,8 @@ eventFrame:SetScript("OnEvent", function()
                     .. ShortCorpseGuid(deathGuid) .. " distance="
                     .. string.format("%.2f", distance)
                     .. " yards exceeds " .. DEATH_TRIGGER_DISTANCE_LIMIT)
+                Why.Note("Something died " .. string.format("%.0f", distance)
+                    .. " yards away: too far to loot.", "far")
                 return
             end
             DebugLog("Death trigger accepted: guid="
@@ -2796,6 +3154,7 @@ eventFrame:SetScript("OnEvent", function()
             DebugLog("Loot window opened during automatic walk; closing it")
             if type(CloseLoot) == "function" then
                 state.openedWindowAction = "close"
+                Why.Note("Closed a loot window that opened while I was looting nearby bodies.")
             else
                 state.manualLootOpen = true
                 DebugLog("CloseLoot is unavailable; treating window as manual")
@@ -2805,6 +3164,11 @@ eventFrame:SetScript("OnEvent", function()
             DebugLog("Manual loot window marked open")
             if guarded and PlayerWantsAutoLoot() then
                 state.openedWindowAction = "loot"
+            elseif guarded then
+                Why.Note("You opened a loot window. I left it to you: the game's "
+                    .. "auto-loot is off.")
+            else
+                Why.Note("You opened a loot window. The game handles those itself now.")
             end
         end
         return
@@ -2999,6 +3363,8 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. (not IsMasterLootGuardEnabled() and "off."
                 or AutoAreaLootDB.masterLootGuardAll and "on; only money is auto-looted."
                 or "on; items at or above the loot threshold are never auto-looted."))
+    elseif command == "why" then
+        Why.Toggle()
     elseif command == "log" then
         ShowLootLog()
     elseif command == "debug" or command == "debug on" then

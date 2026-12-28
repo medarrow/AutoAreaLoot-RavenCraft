@@ -17,6 +17,11 @@ This is a merged fork of [Foulwerp/AutoAreaLoot](https://github.com/Foulwerp/Aut
 - **Master loot guard** (on by default): while the group uses master loot,
   nothing at or above the group's Loot Threshold is auto-looted, from corpses
   or chests, whoever the master looter is. See below.
+- **Master looter: open bodies with roll loot** (on by default): after area
+  looting, the addon opens each body that still holds items at or above the
+  threshold, once, so you can hand them out. Loot addons such as RollFor then
+  announce them as if you had clicked the body. Only for the master looter, out
+  of combat and standing still, and not while area looting is paused.
 - Doesn't start looting while a chest or other world object is under your
   cursor, or for one second after.
 
@@ -50,6 +55,9 @@ started.
 - It works even when **Loot enabled** is off.
 - It doesn't change another addon's own master loot features, such as RollFor's
   auto-loot list, or items you click yourself.
+
+Addons can ask `AutoAreaLootAPI.GetOpenedBody()` for the `guid, name` of the body
+behind a loot window that this addon opened; it returns nil for other windows.
 
 Taking money and items from the window needs SuperWoW. Without it, the window
 just stays open. Controlling the client's auto-loot needs SuperWoW or a

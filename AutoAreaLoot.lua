@@ -1,6 +1,6 @@
 -- Same as in the .toc. Kept here so it is the version of the running code: the
 -- client doesn't always read the .toc again on /reload.
-local VERSION = "1.4.0"
+local VERSION = "1.5.0"
 
 local LOOT_REQUEST_DELAY = 0.10
 local DEATH_LOOT_REQUEST_DELAY = 0.25
@@ -22,6 +22,9 @@ local DEATH_TRIGGER_DISTANCE_LIMIT = 8
 local WORLD_OBJECT_GRACE = 1.0
 local LOOT_EVENT_HISTORY_LIMIT = 500
 local LOOT_CONFIRM_GRACE = 3
+-- Lets the server handle a walk's last requests before a body is opened.
+local ROLL_LOOT_DELAY = 0.2
+local ROLL_LOOT_TIMEOUT = 3
 local WHY_NOTE_LIMIT = 8
 local WHY_REFRESH_INTERVAL = 0.25
 local WHY_WIDTH = 380
@@ -43,6 +46,7 @@ local defaults = {
     pauseAsMasterLooter = true,
     masterLootGuard = true,
     masterLootGuardAll = false,
+    openRollLoot = true,
     lootCombine = false,
     openLootLogOnLogin = false,
     lootLogWidth = 280,
@@ -1822,13 +1826,13 @@ local function LootUnguardedSlots()
     -- The client closes a window once its last slot is taken, but not one that
     -- was empty from the start; its own auto-loot would have closed that too.
     if empty then
-        Why.Note("You opened a loot window with nothing in it, so I closed it.")
+        Why.Note("A loot window opened with nothing in it, so I closed it.")
         if type(CloseLoot) == "function" then CloseLoot() end
         return
     end
     local taken = money and items > 0 and "the money and " .. Why.Count(items, "item")
         or money and "the money" or items > 0 and Why.Count(items, "item") or "nothing"
-    Why.Note("You opened a loot window. I took " .. taken .. "."
+    Why.Note("From the open loot window I took " .. taken .. "."
         .. (left[1] and " Left " .. Why.List(left) .. ": "
             .. (AutoAreaLootDB.masterLootGuardAll and "\"money only\" is on."
                 or "protected by the loot threshold.") or ""))
@@ -2024,6 +2028,103 @@ local function IsLootScanInProgress()
     return ok and inProgress and true or false
 end
 
+-- Roll loot --------------------------------------------------------------
+-- Corpse walks never show a loot window, so the master looter, and addons such
+-- as RollFor that announce drops when a window opens, would not learn about the
+-- items a walk leaves behind. Open each such body once for the master looter.
+local RollLoot = { queue = {}, opened = {} }
+
+function RollLoot.Clear()
+    RollLoot.queue = {}
+    RollLoot.request = nil
+    RollLoot.current = nil
+end
+
+function RollLoot.IsActive()
+    return AutoAreaLootDB.enabled and AutoAreaLootDB.openRollLoot
+        and IsPlayerMasterLooter() and not IsPausedAsMasterLooter()
+        and type(C_Loot) == "table" and type(C_Loot.LootUnit) == "function"
+        and type(C_Loot.GetNearbyLootableUnits) == "function"
+end
+
+-- Queues the bodies of a finished walk or look-only scan that hold items the
+-- master looter has to hand out.
+function RollLoot.Collect()
+    RollLoot.queue = {}
+    if not RollLoot.IsActive() then return end
+    local threshold = tonumber(GetLootThreshold())
+    if not threshold then return end
+    for _, corpse in ipairs(C_Loot.GetLastScanResults()) do
+        local names = {}
+        for _, item in ipairs(corpse.items) do
+            local _, _, quality = GetItemInfo(item.itemID)
+            if not quality or quality >= threshold then
+                table.insert(names, Why.ItemName(item.itemID, item.link))
+            end
+        end
+        if names[1] and not RollLoot.opened[corpse.guid] then
+            table.insert(RollLoot.queue, { guid = corpse.guid, names = names })
+        end
+    end
+    RollLoot.readyAt = GetTime() + ROLL_LOOT_DELAY
+end
+
+function RollLoot.IsInReach(guid)
+    for _, unit in ipairs(C_Loot.GetNearbyLootableUnits()) do
+        if unit.guid == guid then return true end
+    end
+    return false
+end
+
+-- Opens the next queued body once the player is free. Returns true when a
+-- request got no answer and other looting may go on.
+function RollLoot.Service()
+    if RollLoot.request then
+        if GetTime() < RollLoot.request.expires then return false end
+        DebugLog("Roll loot: no loot window after the request")
+        RollLoot.request = nil
+        return true
+    end
+    if not RollLoot.queue[1] or GetTime() < RollLoot.readyAt then return false end
+    if not RollLoot.IsActive() then
+        RollLoot.queue = {}
+        return false
+    end
+    if state.manualLootOpen or state.lootWalkActive or IsLootScanInProgress()
+        or state.stopGraceTimer or IsPlayerInCombat()
+        or IsPlayerCurrentlyMoving() or GetPlayerLootRestriction() then
+        return false
+    end
+    local body = table.remove(RollLoot.queue, 1)
+    -- Walked away or emptied: a later scan finds it again if need be.
+    if not RollLoot.IsInReach(body.guid) then return false end
+    DebugLog("Roll loot: opening " .. ShortCorpseGuid(body.guid))
+    body.expires = GetTime() + ROLL_LOOT_TIMEOUT
+    RollLoot.request = body
+    if not pcall(C_Loot.LootUnit, body.guid) then RollLoot.request = nil end
+    return false
+end
+
+function RollLoot.OnWindowOpened()
+    local body = RollLoot.request
+    RollLoot.current = body
+    RollLoot.request = nil
+    if not body then return end
+    RollLoot.opened[body.guid] = true
+    Why.Note("Opened a body for you to hand out " .. Why.List(body.names) .. ".")
+end
+
+-- For other addons: the body behind a loot window this addon opened, from the
+-- request until the window closes. The player's target may be something else.
+AutoAreaLootAPI = {
+    GetOpenedBody = function()
+        local body = RollLoot.request or RollLoot.current
+        if not body then return nil end
+        local ok, name = pcall(UnitName, body.guid)
+        return body.guid, ok and name or nil
+    end,
+}
+
 -- What the addon is doing at this moment: a color, a headline and the facts
 -- behind it.
 local WHY_GOOD, WHY_WAIT, WHY_STOP = "|cff5fd35f", "|cffffd24a", "|cffff6060"
@@ -2056,6 +2157,9 @@ function Why.Headline()
         return WHY_WAIT, "Waiting: you're in combat"
     end
     if state.manualLootOpen then
+        if RollLoot.current then
+            return WHY_WAIT, "Waiting: I opened a body so you can hand out its loot"
+        end
         return WHY_WAIT, "Waiting: a loot window is open"
     end
     if IsPlayerCurrentlyMoving() then
@@ -2125,6 +2229,9 @@ function Why.Facts()
             and (state.highestThreshold or threshold) > threshold then
             add("The threshold was lowered from " .. Why.Quality(state.highestThreshold)
                 .. ", so older bodies with an item in between are skipped.")
+        end
+        if RollLoot.IsActive() then
+            add("If a body has loot for you to hand out, I open it once, out of combat.")
         end
         if IsPlayerMasterLooter() and type(RollFor) == "table" then
             add("RollFor has its own auto-loot for the master looter. What it takes "
@@ -2391,7 +2498,7 @@ local function LootNearbyCorpses(source)
         return false
     end
 
-    if state.manualLootOpen then
+    if state.manualLootOpen or RollLoot.request then
         QueuePendingLootRequest(source)
         DebugLog("Loot request deferred: manual loot window is open")
         Why.Note("Waited with looting: a loot window is open.")
@@ -2788,6 +2895,7 @@ local function SetEnabled(enabled)
     AutoAreaLootDB.enabled = enabled and true or false
     DebugLog("Addon enabled set to " .. tostring(AutoAreaLootDB.enabled))
     if not AutoAreaLootDB.enabled then
+        RollLoot.queue = {}
         state.lootRequestTimer = nil
         state.lootSettleUntil = nil
         state.pendingLootReason = nil
@@ -2824,6 +2932,7 @@ local function RefreshConfigPanel()
     configFrame.pauseCheck:SetChecked(AutoAreaLootDB.pauseAsMasterLooter)
     configFrame.masterCheck:SetChecked(AutoAreaLootDB.masterLootGuard)
     configFrame.masterAllCheck:SetChecked(AutoAreaLootDB.masterLootGuardAll)
+    configFrame.rollLootCheck:SetChecked(AutoAreaLootDB.openRollLoot)
     configFrame.openLogCheck:SetChecked(AutoAreaLootDB.openLootLogOnLogin)
 end
 
@@ -2832,7 +2941,7 @@ local function CreateConfigPanel()
 
     configFrame = CreateFrame("Frame", "AutoAreaLootConfigFrame", UIParent)
     configFrame:SetWidth(260)
-    configFrame:SetHeight(258)
+    configFrame:SetHeight(282)
     configFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
     configFrame:SetFrameStrata("DIALOG")
     configFrame:SetToplevel(true)
@@ -2899,8 +3008,11 @@ local function CreateConfigPanel()
     configFrame.masterAllCheck = CreateCheckButton(
         configFrame, "Master loot: auto-loot money only", -188,
         "masterLootGuardAll")
+    configFrame.rollLootCheck = CreateCheckButton(
+        configFrame, "Master looter: open bodies with roll loot", -212,
+        "openRollLoot")
     configFrame.openLogCheck = CreateCheckButton(
-        configFrame, "Open loot log on login/reload", -212, "openLootLogOnLogin")
+        configFrame, "Open loot log on login/reload", -236, "openLootLogOnLogin")
 
     local logButton = CreateAALButton(configFrame, 118, 18, "Open Loot Log")
     logButton:SetPoint("BOTTOM", configFrame, "BOTTOM", 0, 7)
@@ -3060,6 +3172,8 @@ eventFrame:SetScript("OnEvent", function()
 
     if event == "PLAYER_LEAVING_WORLD" then
         DebugLog("Leaving world: clearing transient loot state")
+        RollLoot.Clear()
+        RollLoot.opened = {}
         state.lootRequestTimer = nil
         state.lootSettleUntil = nil
         state.pendingLootReason = nil
@@ -3162,8 +3276,11 @@ eventFrame:SetScript("OnEvent", function()
         else
             state.manualLootOpen = true
             DebugLog("Manual loot window marked open")
+            RollLoot.OnWindowOpened()
             if guarded and PlayerWantsAutoLoot() then
                 state.openedWindowAction = "loot"
+            elseif RollLoot.current then
+                DebugLog("Roll loot: window left to the player")
             elseif guarded then
                 Why.Note("You opened a loot window. I left it to you: the game's "
                     .. "auto-loot is off.")
@@ -3178,6 +3295,7 @@ eventFrame:SetScript("OnEvent", function()
         state.openedWindowAction = nil
         state.manualLootOpen = false
         state.autoLootWindowOpen = false
+        RollLoot.current = nil
         DebugLog("Manual loot window marked closed")
         ServicePendingLootRequest()
         return
@@ -3244,6 +3362,7 @@ eventFrame:SetScript("OnEvent", function()
         local guardScanSource = state.guardScanSource
         CompleteActiveLootWalk()
         if guardScanSource then FinishGuardScan(guardScanSource) end
+        if not state.lootWalkActive then RollLoot.Collect() end
         if not state.lootWalkActive then ServicePendingLootRequest() end
         return
     end
@@ -3290,6 +3409,7 @@ eventFrame:SetScript("OnUpdate", function()
 
     UpdateAutoLootHold()
     ServiceOpenedLootWindow()
+    if RollLoot.Service() then ServicePendingLootRequest() end
 
     state.playerStateSampleElapsed = state.playerStateSampleElapsed + elapsed
     if state.playerStateSampleElapsed >= PLAYER_STATE_SAMPLE_INTERVAL then

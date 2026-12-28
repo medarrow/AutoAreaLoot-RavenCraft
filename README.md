@@ -32,10 +32,17 @@ started.
   auto-loot on or the auto-loot key held. If your settings asked for auto-loot,
   the addon then takes the money and the items below the threshold. The window
   closes by itself when nothing is left in it.
-- Area looting first looks at every corpse in reach without taking anything. If
-  one holds a protected item, or can't be read, all of them are left for you to
-  open by hand.
-- **Master loot: auto-loot money only** protects items of every quality.
+- Area looting takes money and the items below the threshold, and leaves the
+  protected items on the corpses. It relies on the server for that, which
+  refuses to hand out protected items from corpses under master loot. It first
+  looks without taking anything, and skips corpses when only protected items
+  are left.
+- If the threshold was lowered while you were in the group, older corpses may
+  not be protected by the server. If one in reach could hold such an item, all
+  of them are left for you to open by hand.
+- **Master loot: auto-loot money only** protects items of every quality. Area
+  looting then leaves all corpses in reach alone if one of them holds an item
+  or can't be read.
 - Other addons' calls to `C_Loot.LootAllCorpses` are refused while it is active.
 - It never applies while you're solo or the group uses another loot method, such
   as free for all. Then everything is looted as usual.

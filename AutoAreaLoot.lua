@@ -62,6 +62,7 @@ local state = {
     lootWalkActive = false,
     lootWalkStartedAt = nil,
     guardScanSource = nil,
+    highestThreshold = nil,
     openedWindowAction = nil,
     addonAutoLoot = nil,
     autoLootHeld = false,
@@ -1765,23 +1766,61 @@ local function ServiceOpenedLootWindow()
     end
 end
 
--- True when the look-only scan read every corpse in reach and none of them
--- holds a guarded item, so a walk can only take what the guard allows.
+-- The highest threshold this group has had. The server decides which items
+-- are protected when a creature dies, so after the threshold is lowered an
+-- older corpse may still give out items the guard now protects.
+local function UpdateHighestThreshold()
+    if not IsPlayerGrouped() then
+        state.highestThreshold = nil
+        return
+    end
+    local threshold = type(GetLootThreshold) == "function"
+        and tonumber(GetLootThreshold()) or nil
+    if threshold and threshold > (state.highestThreshold or -1) then
+        state.highestThreshold = threshold
+    end
+end
+
+-- Decides from the look-only scan whether a walk may loot. A walk asks for
+-- every slot of every corpse. Under master loot the server refuses items at
+-- or above the threshold on corpses (not in chests), so those don't stop a
+-- walk as long as there is something else to take. With "money only" the
+-- server would hand out the rest, so there one item stops the walk.
 local function IsScannedLootUnguarded()
-    local read = {}
-    for _, corpse in ipairs(C_Loot.GetLastScanResults()) do
-        read[corpse.guid] = true
-        for _, item in ipairs(corpse.items) do
-            local _, _, quality = GetItemInfo(item.itemID)
-            if IsGuardedQuality(quality) then
-                return false, "item " .. tostring(item.itemID) .. " is guarded"
+    local corpses = C_Loot.GetLastScanResults()
+    if AutoAreaLootDB.masterLootGuardAll then
+        local read = {}
+        for _, corpse in ipairs(corpses) do
+            read[corpse.guid] = true
+            if table.getn(corpse.items) > 0 then
+                return false, "a corpse holds an item"
             end
         end
+        for _, unit in ipairs(C_Loot.GetNearbyLootableUnits()) do
+            if not read[unit.guid] then return false, "a corpse was not read" end
+        end
+        return true
     end
-    for _, unit in ipairs(C_Loot.GetNearbyLootableUnits()) do
-        if not read[unit.guid] then return false, "a corpse was not read" end
+
+    UpdateHighestThreshold()
+    local threshold = tonumber(GetLootThreshold())
+    local lowered = not threshold or (state.highestThreshold or threshold) > threshold
+    local found = false
+    for _, corpse in ipairs(corpses) do
+        if (tonumber(corpse.coin) or 0) > 0 then found = true end
+        for _, item in ipairs(corpse.items) do
+            local _, _, quality = GetItemInfo(item.itemID)
+            quality = tonumber(quality)
+            if lowered and (not quality or not threshold
+                or quality >= threshold and quality < state.highestThreshold) then
+                return false, "the threshold was lowered and item "
+                    .. tostring(item.itemID) .. " may not be protected"
+            end
+            -- Unknown quality: worth asking for, the server knows it.
+            if not quality or quality < threshold then found = true end
+        end
     end
-    return true
+    return found, "only protected items are left"
 end
 
 local function IsWorldObjectUnderCursor()
@@ -2295,7 +2334,7 @@ CompleteActiveLootWalk = function()
     return true
 end
 
--- The guard's look-only scan ended: loot only if everything is allowed.
+-- The guard's look-only scan ended: loot if that can only take allowed loot.
 local function FinishGuardScan(source)
     local ok, unguarded, reason = pcall(IsScannedLootUnguarded)
     if not ok or not unguarded then
@@ -2878,6 +2917,7 @@ eventFrame:SetScript("OnUpdate", function()
         state.playerStateSampleElapsed = 0
         RecoverTimedOutLootWalk()
         UpdateMasterLooterWarning()
+        UpdateHighestThreshold()
         if state.worldObjectSeenAt or IsWorldObjectUnderCursor() then
             if not IsWorldObjectClickLikely() then
                 DebugLog("Object no longer under the cursor; servicing deferred loot")

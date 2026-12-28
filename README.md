@@ -40,7 +40,8 @@ started.
 - If the threshold was lowered while you were in the group, older corpses may
   not be protected by the server. If one in reach could hold such an item, all
   of them are left for you to open by hand.
-- **Master loot: auto-loot money only** protects items of every quality. Area
+- **Master loot: auto-loot money only** protects items of every quality, also
+  when the threshold option is off. `/aal master off` turns both off. Area
   looting then leaves all corpses in reach alone if one of them holds an item
   or can't be read.
 - Other addons' calls to `C_Loot.LootAllCorpses` are refused while it is active.

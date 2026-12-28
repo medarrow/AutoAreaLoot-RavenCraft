@@ -1,6 +1,6 @@
 -- Same as in the .toc. Kept here so it is the version of the running code: the
 -- client doesn't always read the .toc again on /reload.
-local VERSION = "1.3.4"
+local VERSION = "1.3.5"
 
 local LOOT_REQUEST_DELAY = 0.10
 local DEATH_LOOT_REQUEST_DELAY = 0.25
@@ -1552,8 +1552,13 @@ local function GetCurrentLootMethod()
     if ok then return method, partyIndex end
 end
 
+-- "Money only" works on its own, also with the threshold option off.
+local function IsMasterLootGuardEnabled()
+    return AutoAreaLootDB.masterLootGuard or AutoAreaLootDB.masterLootGuardAll
+end
+
 local function IsMasterLootGuardActive()
-    return state.initialized and AutoAreaLootDB.masterLootGuard
+    return state.initialized and IsMasterLootGuardEnabled()
         and GetCurrentLootMethod() == "master"
 end
 
@@ -1580,7 +1585,7 @@ local function UpdateMasterLooterWarning()
     state.masterLooterWarned = true
 
     local detail
-    if not AutoAreaLootDB.masterLootGuard then
+    if not IsMasterLootGuardEnabled() then
         detail = "The master loot guard is OFF, so nothing is protected."
     elseif AutoAreaLootDB.masterLootGuardAll then
         detail = "Only money is auto-looted."
@@ -2974,7 +2979,7 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. "; combat looting " .. (AutoAreaLootDB.lootInCombat and "on" or "off")
             .. "; master looter pause " .. (AutoAreaLootDB.pauseAsMasterLooter and "on" or "off")
             .. (IsPausedAsMasterLooter() and " (paused now)" or "")
-            .. "; master loot guard " .. (not AutoAreaLootDB.masterLootGuard and "off"
+            .. "; master loot guard " .. (not IsMasterLootGuardEnabled() and "off"
                 or AutoAreaLootDB.masterLootGuardAll and "all items" or "loot threshold")
             .. (IsMasterLootGuardActive() and " (active)" or "")
             .. "; loot method " .. tostring(GetCurrentLootMethod())
@@ -2986,12 +2991,12 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
         AutoAreaLootDB.masterLootGuard = command ~= "master off"
         if command == "master all" then
             AutoAreaLootDB.masterLootGuardAll = true
-        elseif command == "master threshold" then
+        elseif command ~= "master on" then
             AutoAreaLootDB.masterLootGuardAll = false
         end
         RefreshConfigPanel()
         DEFAULT_CHAT_FRAME:AddMessage("AutoAreaLoot: master loot guard "
-            .. (not AutoAreaLootDB.masterLootGuard and "off."
+            .. (not IsMasterLootGuardEnabled() and "off."
                 or AutoAreaLootDB.masterLootGuardAll and "on; only money is auto-looted."
                 or "on; items at or above the loot threshold are never auto-looted."))
     elseif command == "log" then

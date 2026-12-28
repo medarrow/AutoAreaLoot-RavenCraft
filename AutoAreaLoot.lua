@@ -1527,20 +1527,34 @@ local function IsPlayerDeadOrGhost()
     return ok and deadOrGhost and true or false
 end
 
-local function IsMasterLootGuardActive()
-    if not state.initialized or not AutoAreaLootDB.masterLootGuard
-        or type(GetLootMethod) ~= "function" then
-        return false
+-- The client keeps the last group's loot method, and its master looter, after
+-- the player leaves, so GetLootMethod alone can say "master" while solo.
+local function IsPlayerGrouped()
+    if type(GetNumPartyMembers) ~= "function"
+        or type(GetNumRaidMembers) ~= "function" then
+        return true
     end
-    local ok, method = pcall(GetLootMethod)
-    return ok and method == "master"
+    -- A raid counts the player too.
+    return GetNumPartyMembers() > 0 or GetNumRaidMembers() > 1
+end
+
+-- Returns "solo" without a group, else the loot method and the master looter.
+local function GetCurrentLootMethod()
+    if not IsPlayerGrouped() then return "solo" end
+    if type(GetLootMethod) ~= "function" then return nil end
+    local ok, method, partyIndex = pcall(GetLootMethod)
+    if ok then return method, partyIndex end
+end
+
+local function IsMasterLootGuardActive()
+    return state.initialized and AutoAreaLootDB.masterLootGuard
+        and GetCurrentLootMethod() == "master"
 end
 
 -- 1.12 reports the master looter as party index 0 when it is the player.
 local function IsPlayerMasterLooter()
-    if type(GetLootMethod) ~= "function" then return false end
-    local ok, method, partyIndex = pcall(GetLootMethod)
-    return ok and method == "master" and partyIndex == 0
+    local method, partyIndex = GetCurrentLootMethod()
+    return method == "master" and partyIndex == 0
 end
 
 local function IsPausedAsMasterLooter()
@@ -2883,6 +2897,7 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. "; master loot guard " .. (not AutoAreaLootDB.masterLootGuard and "off"
                 or AutoAreaLootDB.masterLootGuardAll and "all items" or "loot threshold")
             .. (IsMasterLootGuardActive() and " (active)" or "")
+            .. "; loot method " .. tostring(GetCurrentLootMethod())
             .. ".")
     elseif command == "master on" or command == "master off"
         or command == "master all" or command == "master threshold" then

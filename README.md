@@ -36,6 +36,8 @@ started.
   open by hand.
 - **Master loot: auto-loot money only** protects items of every quality.
 - Other addons' calls to `C_Loot.LootAllCorpses` are refused while it is active.
+- It never applies while you're solo or the group uses another loot method, such
+  as free for all. Then everything is looted as usual.
 - It works even when **Loot enabled** is off.
 - It doesn't change another addon's own master loot features, such as RollFor's
   auto-loot list, or items you click yourself.

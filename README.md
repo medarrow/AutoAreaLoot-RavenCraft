@@ -30,7 +30,8 @@ started.
 
 - Right-clicking a corpse or chest always opens the loot window, even with
   auto-loot on or the auto-loot key held. If your settings asked for auto-loot,
-  the addon then takes the money and the items below the threshold.
+  the addon then takes the money and the items below the threshold. The window
+  closes by itself when nothing is left in it.
 - Area looting first looks at every corpse in reach without taking anything. If
   one holds a protected item, or can't be read, all of them are left for you to
   open by hand.

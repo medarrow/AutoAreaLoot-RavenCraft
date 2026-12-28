@@ -62,6 +62,7 @@ local state = {
     lootWalkActive = false,
     lootWalkStartedAt = nil,
     guardScanSource = nil,
+    openedWindowAction = nil,
     addonAutoLoot = nil,
     autoLootHeld = false,
     masterLooterWarned = false,
@@ -1724,15 +1725,17 @@ InstallAutoLootHooks()
 -- Takes money and unguarded items from the open window. The stock LootSlot
 -- only confirms a bind popup; SuperWoW's second argument makes it loot.
 local function LootUnguardedSlots()
-    if not PlayerWantsAutoLoot() then return end
     if not SUPERWOW_VERSION then
         DebugLog("Master loot guard: SuperWoW missing; window left alone")
         return
     end
+    local empty = true
     for slot = GetNumLootItems(), 1, -1 do
         if LootSlotIsCoin(slot) then
+            empty = false
             LootSlot(slot, 1)
         elseif LootSlotIsItem(slot) then
+            empty = false
             local _, _, _, quality = GetLootSlotInfo(slot)
             if not IsGuardedQuality(quality) then
                 LootSlot(slot, 1)
@@ -1741,6 +1744,24 @@ local function LootUnguardedSlots()
                     .. " quality=" .. tostring(quality))
             end
         end
+    end
+    -- The client closes a window once its last slot is taken, but not one that
+    -- was empty from the start; its own auto-loot would have closed that too.
+    if empty and type(CloseLoot) == "function" then CloseLoot() end
+end
+
+-- Taking the last slot or calling CloseLoot closes the window right away.
+-- Inside LOOT_OPENED that is too early: loot windows that get the event after
+-- this addon (RollFor's, the stock one) would open afterwards and stay open,
+-- empty. So LOOT_OPENED only notes what to do and the next frame does it.
+local function ServiceOpenedLootWindow()
+    local action = state.openedWindowAction
+    if not action then return end
+    state.openedWindowAction = nil
+    if action == "loot" then
+        LootUnguardedSlots()
+    else
+        pcall(CloseLoot)
     end
 end
 
@@ -2634,6 +2655,7 @@ eventFrame:SetScript("OnEvent", function()
         state.pendingLootReason = nil
         state.lootAfterCombat = false
         state.manualLootOpen = false
+        state.openedWindowAction = nil
         state.autoLootWindowOpen = false
         state.lootWalkActive = false
         state.lootWalkStartedAt = nil
@@ -2714,11 +2736,12 @@ eventFrame:SetScript("OnEvent", function()
 
     if event == "LOOT_OPENED" then
         local guarded = IsMasterLootGuardActive()
+        state.openedWindowAction = nil
         if state.lootWalkActive and not guarded then
             state.autoLootWindowOpen = true
             DebugLog("Loot window opened during automatic walk; closing it")
             if type(CloseLoot) == "function" then
-                pcall(CloseLoot)
+                state.openedWindowAction = "close"
             else
                 state.manualLootOpen = true
                 DebugLog("CloseLoot is unavailable; treating window as manual")
@@ -2726,12 +2749,15 @@ eventFrame:SetScript("OnEvent", function()
         else
             state.manualLootOpen = true
             DebugLog("Manual loot window marked open")
-            if guarded then LootUnguardedSlots() end
+            if guarded and PlayerWantsAutoLoot() then
+                state.openedWindowAction = "loot"
+            end
         end
         return
     end
 
     if event == "LOOT_CLOSED" then
+        state.openedWindowAction = nil
         state.manualLootOpen = false
         state.autoLootWindowOpen = false
         DebugLog("Manual loot window marked closed")
@@ -2841,9 +2867,13 @@ end)
 eventFrame:SetScript("OnUpdate", function()
     if not state.initialized then return end
 
-    UpdateAutoLootHold()
+    -- Closing a window fires events, which may overwrite the global arg1.
+    local elapsed = arg1
 
-    state.playerStateSampleElapsed = state.playerStateSampleElapsed + arg1
+    UpdateAutoLootHold()
+    ServiceOpenedLootWindow()
+
+    state.playerStateSampleElapsed = state.playerStateSampleElapsed + elapsed
     if state.playerStateSampleElapsed >= PLAYER_STATE_SAMPLE_INTERVAL then
         state.playerStateSampleElapsed = 0
         RecoverTimedOutLootWalk()

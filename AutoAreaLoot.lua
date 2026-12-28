@@ -1,3 +1,7 @@
+-- Same as in the .toc. Kept here so it is the version of the running code: the
+-- client doesn't always read the .toc again on /reload.
+local VERSION = "1.3.4"
+
 local LOOT_REQUEST_DELAY = 0.10
 local DEATH_LOOT_REQUEST_DELAY = 0.25
 local POST_SCAN_SETTLE_MIN = 0.35
@@ -2505,6 +2509,12 @@ local function CreateConfigPanel()
     title:SetTextColor(0.902, 0.929, 0.953, 1)
     title:SetText("AutoAreaLoot")
 
+    local version = configFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    version:SetPoint("TOPLEFT", configFrame, "TOPLEFT", 10, -12)
+    ApplyLootFont(version, 10)
+    version:SetTextColor(0.60, 0.66, 0.72, 1)
+    version:SetText("v" .. VERSION)
+
     local close = CreateAALButton(configFrame, 18, 18, "X")
     close:SetPoint("TOPRIGHT", configFrame, "TOPRIGHT", -6, -6)
     ApplyLootFont(close.label, 9)
@@ -2958,7 +2968,7 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
         DEFAULT_CHAT_FRAME:AddMessage("AutoAreaLoot: disabled.")
     elseif command == "status" then
         DEFAULT_CHAT_FRAME:AddMessage(
-            "AutoAreaLoot is " .. (AutoAreaLootDB.enabled and "enabled" or "disabled")
+            "AutoAreaLoot v" .. VERSION .. " is " .. (AutoAreaLootDB.enabled and "enabled" or "disabled")
             .. "; death trigger " .. (AutoAreaLootDB.lootOnDeath and "on" or "off")
             .. "; stop trigger " .. (AutoAreaLootDB.lootOnStop and "on" or "off")
             .. "; combat looting " .. (AutoAreaLootDB.lootInCombat and "on" or "off")
@@ -2969,6 +2979,8 @@ SlashCmdList["AUTOAREA_LOOT"] = function(message)
             .. (IsMasterLootGuardActive() and " (active)" or "")
             .. "; loot method " .. tostring(GetCurrentLootMethod())
             .. ".")
+    elseif command == "version" or command == "ver" then
+        DEFAULT_CHAT_FRAME:AddMessage("AutoAreaLoot: version " .. VERSION .. ".")
     elseif command == "master on" or command == "master off"
         or command == "master all" or command == "master threshold" then
         AutoAreaLootDB.masterLootGuard = command ~= "master off"

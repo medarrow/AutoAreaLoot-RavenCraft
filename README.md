@@ -74,7 +74,7 @@ ClassicAPI version with `C_AutoLoot`.
   are not dependent on forward/back movement events
 - Uses a bounded latency-adjusted settling period after successful walks,
   avoiding rescans while loot is still being delivered
-- `/aal` opens a small settings panel with enable, death, movement-stop, combat and master looter toggles
+- `/aal` opens a small settings panel with enable, death, movement-stop, combat and master looter toggles, and the version number
 - `/aal log` opens a compact, scrollable session loot log
 - `/aal debug` opens a bounded, copyable diagnostic trace without flooding chat
 - Confirms item loot from the player's localized loot messages and filters it against the corpse scan
@@ -118,6 +118,7 @@ Interface/AddOns/AutoAreaLoot
 /aal on
 /aal off
 /aal status
+/aal version
 /aal master on
 /aal master off
 /aal master threshold

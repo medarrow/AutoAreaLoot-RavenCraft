@@ -58,6 +58,8 @@ started.
 
 Addons can ask `AutoAreaLootAPI.GetOpenedBody()` for the `guid, name` of the body
 behind a loot window that this addon opened; it returns nil for other windows.
+If `RollForAPI.IsRolling()` exists and returns true, the next body waits until the
+roll is over.
 
 Taking money and items from the window needs SuperWoW. Without it, the window
 just stays open. Controlling the client's auto-loot needs SuperWoW or a

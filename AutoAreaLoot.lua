@@ -2076,6 +2076,30 @@ function RollLoot.IsInReach(guid)
     return false
 end
 
+function RollLoot.GetTarget()
+    local ok, guid = pcall(UnitGUID, "target")
+    return ok and guid or nil
+end
+
+-- The body behind the open or requested window. A click on another corpse
+-- targets it, so after such a change the window is not the requested one.
+function RollLoot.GetBody()
+    local body = RollLoot.request
+    if not body then return RollLoot.current end
+    local target = RollLoot.GetTarget()
+    if target and target ~= body.guid and target ~= body.target then return nil end
+    return body
+end
+
+-- A new body's drops would be announced in the middle of RollFor's roll.
+function RollLoot.IsRolling()
+    if type(RollForAPI) ~= "table" or type(RollForAPI.IsRolling) ~= "function" then
+        return false
+    end
+    local ok, rolling = pcall(RollForAPI.IsRolling)
+    return ok and rolling and true or false
+end
+
 -- Opens the next queued body once the player is free. Returns true when a
 -- request got no answer and other looting may go on.
 function RollLoot.Service()
@@ -2092,7 +2116,9 @@ function RollLoot.Service()
     end
     if state.manualLootOpen or state.lootWalkActive or IsLootScanInProgress()
         or state.stopGraceTimer or IsPlayerInCombat()
-        or IsPlayerCurrentlyMoving() or GetPlayerLootRestriction() then
+        or IsPlayerCurrentlyMoving() or GetPlayerLootRestriction()
+        or type(IsMounted) == "function" and IsMounted()
+        or RollLoot.IsRolling() then
         return false
     end
     local body = table.remove(RollLoot.queue, 1)
@@ -2100,13 +2126,17 @@ function RollLoot.Service()
     if not RollLoot.IsInReach(body.guid) then return false end
     DebugLog("Roll loot: opening " .. ShortCorpseGuid(body.guid))
     body.expires = GetTime() + ROLL_LOOT_TIMEOUT
+    body.target = RollLoot.GetTarget()
     RollLoot.request = body
     if not pcall(C_Loot.LootUnit, body.guid) then RollLoot.request = nil end
     return false
 end
 
 function RollLoot.OnWindowOpened()
-    local body = RollLoot.request
+    local body = RollLoot.GetBody()
+    if RollLoot.request and not body then
+        table.insert(RollLoot.queue, 1, RollLoot.request)
+    end
     RollLoot.current = body
     RollLoot.request = nil
     if not body then return end
@@ -2118,7 +2148,7 @@ end
 -- request until the window closes. The player's target may be something else.
 AutoAreaLootAPI = {
     GetOpenedBody = function()
-        local body = RollLoot.request or RollLoot.current
+        local body = RollLoot.GetBody()
         if not body then return nil end
         local ok, name = pcall(UnitName, body.guid)
         return body.guid, ok and name or nil
@@ -2175,6 +2205,9 @@ function Why.Headline()
     if state.lootWalkActive then return WHY_GOOD, "Looting nearby bodies" end
     if not AutoAreaLootDB.lootOnDeath and not AutoAreaLootDB.lootOnStop then
         return WHY_STOP, "Idle: both loot triggers are off"
+    end
+    if RollLoot.queue[1] and RollLoot.IsRolling() then
+        return WHY_WAIT, "Waiting: I'll open the next body after the roll"
     end
     return WHY_GOOD, "Ready"
 end
